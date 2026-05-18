@@ -49,7 +49,7 @@ mongoose.connect(process.env.DBURL, {
 	useUnifiedTopology: true
 }).then(async () => {
 	console.log("MongoDB has concected!");
-	//cronJobs.dayCron();
+	cronJobs.dayCron();
 	//Remove all users
 	/*User.remove({}, (err) => {
 		if(err){

@@ -1,55 +1,66 @@
 let cron = require('node-cron');
 let SpecialDeals = require('../models/specialDealIndexes');
 let popularIndexes = [];
-let fetch = require('node-fetch');
+let cheapSharkCache = require('./cheapSharkCache');
 let featureDealNames = require('../config/featuredGameTitles');
 let featuredIds = [];
 let saleIndexes = [];
 let globalDeals = {};
 
 exports.dayCron = async () => {
-   getAndSetSpecialDealIndexes();
+   await getAndSetSpecialDealIndexes();
 };
 
 let getAndSetSpecialDealIndexes = async () => {
    console.log('running a task every day');
+   let existingSpecialDeals = await SpecialDeals.findOne({});
+
+   if (
+      existingSpecialDeals &&
+      existingSpecialDeals.createdAt &&
+      Date.now() - existingSpecialDeals.createdAt.getTime() <
+         cheapSharkCache.ttl.specialDeals
+   ) {
+      console.log('Special deals cache is fresh. Skipping CheapShark refresh.');
+      return existingSpecialDeals;
+   }
+
    console.log('Getting deal length');
+   popularIndexes = [];
    let length = await getDealAndLength();
    console.log('length: ' + length);
    for (let i = 0; i < 4; i++) {
       addNumber(length);
    }
-   SpecialDeals.remove({}, async err => {
-      if (err) {
-         console.error(
-            'Something wnet wrong when deleteing SpecialDealsIndexes because ' +
-               err.message
-         );
-      } else {
-         let featuredDeal = await createFeaturedDeal();
-         SpecialDeals.create(
-            {
-               featured: featuredDeal,
-               popular: getPopularDealsFromIndexes(),
-            },
-            (err, specialDeals) => {
-               if (err) {
-                  console.error(
-                     'Something went wrong trying to create the special deals because ' +
-                        err.message
-                  );
-               } else {
-                  console.log('The newly created deal is below');
-                  console.log(specialDeals);
-               }
-            }
-         );
+   let featuredDeal = await createFeaturedDeal();
+   let popularDealsFromIndexes = await getPopularDealsFromIndexes();
+
+   let specialDeals = await SpecialDeals.findOneAndUpdate(
+      {},
+      {
+         featured: featuredDeal,
+         popular: popularDealsFromIndexes,
+         createdAt: new Date(),
+      },
+      {
+         upsert: true,
+         new: true,
+         setDefaultsOnInsert: true,
       }
-   });
+   );
+
+   console.log('The cached special deal is below');
+   console.log(specialDeals);
+   return specialDeals;
 };
-function getPopularDealsFromIndexes() {
+
+async function getPopularDealsFromIndexes() {
    let popularDeals = [];
    for (let i = 0; i < popularIndexes.length; i++) {
+	   console.log("Waiting popular deals");
+	   	   	   await	wait(1000);
+
+	   
       let popularIndex = popularIndexes[i];
       popularDeals.push(globalDeals[popularIndex]);
    }
@@ -57,12 +68,21 @@ function getPopularDealsFromIndexes() {
    console.log(popularDeals);
    return popularDeals;
 }
+
+async function wait(time) {
+	return new Promise((res, rej) => {
+		setTimeout(() => {
+			res();
+		}, time);
+	});
+}
+
 async function createFeaturedDeal() {
    let featuredId;
    console.log('Getting get ids of featured names');
    featuredIds = await getIdsOfFeaturedNames();
    console.log('Getting ids of featured titles that are on sale');
-   saleIDs = await getFeaturedIDIndexesThatAreOnSale(featuredIds);
+   let saleIDs = await getFeaturedIDIndexesThatAreOnSale(featuredIds);
    let featuredIndex;
    if (saleIDs.length <= 0) {
       console.log('No game in featured list is on sale');
@@ -82,12 +102,11 @@ async function createFeaturedDeal() {
 async function getIdsOfFeaturedNames() {
    featuredIds = [];
    for (let i = 0; i < featureDealNames.length; i++) {
+	   console.log("Waiting");
+	   await	wait(1000);
+
       let featuredDealName = featureDealNames[i];
-      let dealId;
-      let data = await fetch(
-         `https://www.cheapshark.com/api/1.0/games?title=${featuredDealName}`
-      );
-      let deal = await data.json();
+      let deal = await cheapSharkCache.searchGamesByTitle(featuredDealName);
       if (!deal[0]) {
          continue;
       } else {
@@ -98,9 +117,7 @@ async function getIdsOfFeaturedNames() {
 }
 
 async function getDealFromId(id) {
-   let data = await fetch(`https://www.cheapshark.com/api/1.0/deals?id=${id}`);
-   let deal = await data.json();
-   return deal;
+   return cheapSharkCache.getDealById(id);
 }
 
 async function getFeaturedIDIndexesThatAreOnSale(featuredIds) {
@@ -109,17 +126,17 @@ async function getFeaturedIDIndexesThatAreOnSale(featuredIds) {
    console.log(featuredIds.length);
    for (let i = 0; i < featuredIds.length; i++) {
       let featuredId = featuredIds[i];
-      let data = await fetch(
-         `https://www.cheapshark.com/api/1.0/deals?id=${featuredId}`
-      );
-      let deal = await data.json();
+	   console.log("Waiting too");
+	   	   await	wait(1000);
+
+      let deal = await cheapSharkCache.getDealById(featuredId);
 
       let onSale = false;
       if (deal.salePrice < deal.retailPrice) {
          onSale = true;
       }
       if (onSale) {
-         saleIndexes.push(i);
+         saleIndexes.push(featuredId);
       }
       console.log(`${i} out of ${featuredIds.length - 1}`);
    }
@@ -127,25 +144,17 @@ async function getFeaturedIDIndexesThatAreOnSale(featuredIds) {
    return saleIndexes;
 }
 
-let getDealAndLength = () => {
-   return new Promise((resolve, reject) => {
-      fetch('https://www.cheapshark.com/api/1.0/deals', {
-         method: 'get',
-      })
-         .then(res => {
-            return res.json();
-         })
-         .then(deals => {
-            globalDeals = deals;
-            resolve(deals.length);
-         })
-         .catch(err => {
-            console.error(
-               'error happeoned in get fresh deals fetch because ' + err.message
-            );
-            reject(-1);
-         });
-   });
+let getDealAndLength = async () => {
+   try {
+      let deals = await cheapSharkCache.getFreshDeals();
+      globalDeals = deals;
+      return deals.length;
+   } catch (err) {
+      console.error(
+         'error happeoned in get fresh deals fetch because ' + err.message
+      );
+      throw err;
+   }
 };
 
 function addNumber(max) {
